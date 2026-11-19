@@ -36,3 +36,8 @@ build/precheck_demo: build/scan.o build/similarity.o build/search.o build/preche
 
 build/precheck_ui_demo: build/scan.o build/similarity.o build/search.o build/precheck.o build/precheck_ui.o build/precheck_ui_demo.o
 >$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+all: build/file_ops_demo
+
+build/file_ops_demo: build/file_ops.o build/file_ops_demo.o
+>$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
