@@ -41,3 +41,8 @@ all: build/file_ops_demo
 
 build/file_ops_demo: build/file_ops.o build/file_ops_demo.o
 >$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+all: build/compare_demo
+
+build/compare_demo: build/compare.o build/compare_demo.o
+>$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
