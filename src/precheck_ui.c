@@ -2,6 +2,7 @@
 
 #include "precheck_ui.h"
 #include "precheck.h"
+#include "compare.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -160,6 +161,53 @@ static int save_request(const PrecheckInfo *info,
     return 0;
 }
 
+
+static int compare_candidate_files(const PrecheckInfo *info)
+{
+    if (info->candidates.count < 2) {
+        puts("비교하려면 후보가 두 개 이상 있어야 합니다.");
+        return 1;
+    }
+
+    size_t left, right;
+    int status = read_number("왼쪽 후보 번호 (0: 돌아가기): ",
+                             0, info->candidates.count, &left);
+    if (status <= 0)
+        return status;
+    if (left == 0)
+        return 1;
+
+    status = read_number("오른쪽 후보 번호 (0: 돌아가기): ",
+                         0, info->candidates.count, &right);
+    if (status <= 0)
+        return status;
+    if (right == 0)
+        return 1;
+
+    if (left == right) {
+        puts("서로 다른 후보를 선택하세요.");
+        return 1;
+    }
+
+    size_t a = info->candidates.items[left - 1].file_index;
+    size_t b = info->candidates.items[right - 1].file_index;
+    CompareResult result;
+
+    printf("왼쪽 파일: %s\n오른쪽 파일: %s\n",
+           info->files.items[a].path, info->files.items[b].path);
+
+    if (compare_files(info->files.items[a].path,
+                      info->files.items[b].path, stdout, &result) == -1) {
+        perror("내용 비교 실패");
+        return 1;
+    }
+
+    printf("비교 결과: %s / 차이가 있는 줄: %zu개\n",
+           result.identical ? "동일한 내용" : "다른 내용",
+           result.different_lines);
+    return 1;
+}
+
 int run_precheck_menu(const char *root,
                       const char *directory,
                       const char *initial_name,
@@ -196,10 +244,11 @@ int run_precheck_menu(const char *root,
         puts("\n1. 이름 변경");
         puts("2. 빈 파일 생성 요청");
         puts("3. 후보를 원본으로 복사본 생성 요청");
+        puts("4. 후보 내용 비교");
         puts("0. 취소");
 
         size_t choice;
-        int status = read_number("선택: ", 0, 3, &choice);
+        int status = read_number("선택: ", 0, 4, &choice);
 
         if (status <= 0) {
             result = status;
@@ -209,6 +258,15 @@ int run_precheck_menu(const char *root,
         if (choice == 0) {
             result = 0;
             goto finish;
+        }
+
+        if (choice == 4) {
+            status = compare_candidate_files(&info);
+            if (status <= 0) {
+                result = status;
+                goto finish;
+            }
+            continue;
         }
 
         if (choice == 1) {
