@@ -178,5 +178,5 @@ make test
 ## 팀 정보
 
 **Guardians of the Directory · 10팀**
--이채현, 전서영<img width="2172" height="724" alt="파일명 가드 프로젝트 배너" src="https://github.com/user-attachments/assets/7c67f6c4-2a8d-4895-87d6-36ecb58c1543" />
+-이채현, 전서영
 
