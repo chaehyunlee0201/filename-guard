@@ -34,7 +34,7 @@ all: build/precheck_demo build/precheck_ui_demo
 build/precheck_demo: build/scan.o build/similarity.o build/search.o build/precheck.o build/precheck_demo.o
 >$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
-build/precheck_ui_demo: build/scan.o build/similarity.o build/search.o build/precheck.o build/precheck_ui.o build/precheck_ui_demo.o
+build/precheck_ui_demo: build/scan.o build/similarity.o build/search.o build/precheck.o build/precheck_ui.o build/precheck_ui_demo.o build/compare.o
 >$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 all: build/file_ops_demo
@@ -51,3 +51,15 @@ all: build/relations_demo
 
 build/relations_demo: build/relations.o build/relations_demo.o
 >$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+all: build/filename_guard
+
+build/filename_guard: build/scan.o build/similarity.o build/search.o build/precheck.o build/precheck_ui.o build/file_ops.o build/compare.o build/relations.o build/filename_guard.o
+>$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+.PHONY: test-integration
+
+test-integration: build/filename_guard
+>python3 tests/test_integration.py
+
+test: test-integration
