@@ -1,21 +1,202 @@
-//지정한 디렉터리 한 단계만 감시
-//하위 디렉터리까지 자동으로 감시 X
+//하위 폴더 감시 및 새 파일 생성 시 유사 파일 검색 기능 제공
+#define _XOPEN_SOURCE 700
+
 #include "watcher.h"
 #include "scan.h"
 #include "search.h"
 
+#include <dirent.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #include <sys/inotify.h>
-#include <errno.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-#define EVENT_BUF_SIZE 4096
+#define EVENT_BUF_SIZE 65536
 
-// 유사 파일 검사
-// 유사 파일 검사
-static void check_similar_files(const char *root, const char *new_name)
+#define WATCH_MASK (IN_CREATE | IN_DELETE | IN_MODIFY | \
+                    IN_MOVED_FROM | IN_MOVED_TO | \
+                    IN_DELETE_SELF | IN_MOVE_SELF)
+
+/* 감시 중인 디렉터리 하나 */
+typedef struct {
+    int wd;
+    char *path;
+} WatchEntry;
+
+/* 감시 중인 모든 디렉터리 목록 */
+typedef struct {
+    WatchEntry *items;
+    size_t count;
+    size_t capacity;
+} WatchList;
+
+/* 두 경로를 안전하게 연결 */
+static char *join_path(const char *dir, const char *name)
+{
+    size_t a = strlen(dir);
+    size_t b = strlen(name);
+
+    if (a > SIZE_MAX - b - 2) {
+        errno = ENAMETOOLONG;
+        return NULL;
+    }
+
+    char *result = malloc(a + b + 2);
+    if (result == NULL)
+        return NULL;
+
+    snprintf(result, a + b + 2, "%s/%s", dir, name);
+    return result;
+}
+
+/* 감시 번호로 디렉터리 경로 찾기 */
+static const char *find_watch_path(const WatchList *list, int wd)
+{
+    for (size_t i = 0; i < list->count; i++) {
+        if (list->items[i].wd == wd)
+            return list->items[i].path;
+    }
+
+    return NULL;
+}
+
+/* 감시 목록에서 기존 항목 제거 */
+static void remove_watch_entry(WatchList *list, int wd)
+{
+    for (size_t i = 0; i < list->count; i++) {
+        if (list->items[i].wd == wd) {
+            free(list->items[i].path);
+
+            list->items[i] = list->items[list->count - 1];
+            list->count--;
+            return;
+        }
+    }
+}
+
+/* 감시 목록 메모리 해제 */
+static void free_watch_list(WatchList *list)
+{
+    for (size_t i = 0; i < list->count; i++)
+        free(list->items[i].path);
+
+    free(list->items);
+
+    *list = (WatchList){0};
+}
+
+/* 디렉터리 하나를 감시 대상으로 등록 */
+static int add_single_watch(int fd, WatchList *list, const char *path)
+{
+    int wd = inotify_add_watch(fd, path, WATCH_MASK | IN_ONLYDIR);
+
+    if (wd == -1)
+        return -1;
+
+    /* 이미 등록된 감시 번호인지 확인 */
+    for (size_t i = 0; i < list->count; i++) {
+        if (list->items[i].wd == wd) {
+            char *copy = strdup(path);
+
+            if (copy == NULL)
+                return -1;
+
+            free(list->items[i].path);
+            list->items[i].path = copy;
+            return 0;
+        }
+    }
+
+    if (list->count == list->capacity) {
+        size_t new_capacity =
+            list->capacity == 0 ? 16 : list->capacity * 2;
+
+        if (new_capacity < list->capacity ||
+            new_capacity > SIZE_MAX / sizeof(WatchEntry)) {
+            errno = ENOMEM;
+            return -1;
+        }
+
+        WatchEntry *new_items =
+            realloc(list->items, new_capacity * sizeof(WatchEntry));
+
+        if (new_items == NULL)
+            return -1;
+
+        list->items = new_items;
+        list->capacity = new_capacity;
+    }
+
+    char *copy = strdup(path);
+
+    if (copy == NULL)
+        return -1;
+
+    list->items[list->count].wd = wd;
+    list->items[list->count].path = copy;
+    list->count++;
+
+    printf("[폴더 감시 등록] %s\n", path);
+    return 0;
+}
+
+/* 폴더와 모든 하위 폴더를 재귀적으로 등록 */
+static int add_watch_recursive(int fd, WatchList *list, const char *path)
+{
+    struct stat st;
+
+    /* 심볼릭 링크는 따라가지 않음 */
+    if (lstat(path, &st) == -1)
+        return -1;
+
+    if (!S_ISDIR(st.st_mode))
+        return 0;
+
+    if (add_single_watch(fd, list, path) == -1)
+        return -1;
+
+    DIR *dir = opendir(path);
+
+    if (dir == NULL)
+        return -1;
+
+    struct dirent *entry;
+
+    while ((entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 ||
+            strcmp(entry->d_name, "..") == 0 ||
+            strcmp(entry->d_name, ".git") == 0)
+            continue;
+
+        char *child = join_path(path, entry->d_name);
+
+        if (child == NULL) {
+            closedir(dir);
+            return -1;
+        }
+
+        if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
+            if (add_watch_recursive(fd, list, child) == -1) {
+                fprintf(stderr,
+                        "[경고] 하위 폴더 감시 실패: %s\n", child);
+            }
+        }
+
+        free(child);
+    }
+
+    closedir(dir);
+    return 0;
+}
+
+/* 새 파일과 이름이 비슷한 기존 파일 검색 */
+static void check_similar_files(const char *root,
+                                const char *new_path,
+                                const char *new_name)
 {
     FileList files;
     file_list_init(&files);
@@ -34,24 +215,11 @@ static void check_similar_files(const char *root, const char *new_name)
         return;
     }
 
-    // 새로 생성된 파일의 전체 경로 만들기
-    size_t path_length = strlen(root) + strlen(new_name) + 2;
-    char *new_path = malloc(path_length);
-
-    if (new_path == NULL) {
-        perror("malloc");
-        candidate_list_free(&candidates);
-        file_list_free(&files);
-        return;
-    }
-
-    snprintf(new_path, path_length, "%s/%s", root, new_name);
-
     for (size_t i = 0; i < candidates.count; i++) {
         Candidate candidate = candidates.items[i];
         FileEntry *entry = &files.items[candidate.file_index];
 
-        // 전체 경로가 같을 때만 자기 자신으로 판단
+        /* 새 파일 자기 자신만 제외 */
         if (strcmp(entry->path, new_path) == 0)
             continue;
 
@@ -62,38 +230,47 @@ static void check_similar_files(const char *root, const char *new_name)
                similarity_label(candidate.type));
     }
 
-    free(new_path);
     candidate_list_free(&candidates);
     file_list_free(&files);
 }
-//실시간 파일 감시
+
+/* 실시간 감시 시작 */
 int watch_directory(const char *path)
 {
+    char *root = realpath(path, NULL);
+
+    if (root == NULL) {
+        perror("realpath");
+        return -1;
+    }
+
     int fd = inotify_init1(IN_CLOEXEC);
 
     if (fd == -1) {
         perror("inotify_init1");
+        free(root);
         return -1;
     }
 
-    int wd = inotify_add_watch(
-        fd,
-        path,
-        IN_CREATE | IN_DELETE | IN_MODIFY | IN_MOVED_FROM | IN_MOVED_TO
-    );
+    WatchList watches = {0};
 
-    if (wd == -1) {
-        perror("inotify_add_watch");
+    if (add_watch_recursive(fd, &watches, root) == -1) {
+        perror("add_watch_recursive");
+        free_watch_list(&watches);
         close(fd);
+        free(root);
         return -1;
     }
 
-    printf("감시 시작: %s\n", path);
-    printf("종료하려면 Ctrl+C를 누르세요.\n");
+    printf("\n감시 시작: %s\n", root);
+    printf("등록된 폴더: %zu개\n", watches.count);
+    printf("종료하려면 Ctrl+C를 누르세요.\n\n");
     fflush(stdout);
 
     char buffer[EVENT_BUF_SIZE]
         __attribute__((aligned(__alignof__(struct inotify_event))));
+
+    int result = 0;
 
     while (1) {
         ssize_t length = read(fd, buffer, sizeof(buffer));
@@ -103,6 +280,7 @@ int watch_directory(const char *path)
                 continue;
 
             perror("read");
+            result = -1;
             break;
         }
 
@@ -112,36 +290,80 @@ int watch_directory(const char *path)
             struct inotify_event *event =
                 (struct inotify_event *)ptr;
 
-            if (event->len > 0) {
-                if (event->mask & IN_CREATE) {
-                    printf("[생성] %s\n", event->name);
+            ptr += sizeof(struct inotify_event) + event->len;
 
-                    if (!(event->mask & IN_ISDIR)) {
-                        check_similar_files(path, event->name);
-                        }
-                    }
-
-                if (event->mask & IN_DELETE)
-                    printf("[삭제] %s\n", event->name);
-
-                if (event->mask & IN_MODIFY)
-                    printf("[수정] %s\n", event->name);
-
-                if (event->mask & IN_MOVED_FROM)
-                    printf("[이름 변경/이동 전] %s\n", event->name);
-
-                if (event->mask & IN_MOVED_TO)
-                    printf("[이름 변경/이동 후] %s\n", event->name);
-
-                fflush(stdout);
+            if (event->mask & IN_Q_OVERFLOW) {
+                fprintf(stderr,
+                        "[경고] 이벤트 누락 발생: 재검사가 필요합니다.\n");
+                continue;
             }
 
-            ptr += sizeof(struct inotify_event) + event->len;
+            if (event->mask & IN_IGNORED) {
+                remove_watch_entry(&watches, event->wd);
+                continue;
+            }
+
+            const char *dir_path =
+                find_watch_path(&watches, event->wd);
+
+            if (dir_path == NULL)
+                continue;
+
+            if (event->len == 0)
+                continue;
+
+            char *full_path = join_path(dir_path, event->name);
+
+            if (full_path == NULL) {
+                perror("join_path");
+                continue;
+            }
+
+            if (event->mask & IN_CREATE) {
+                printf("[생성] %s\n", full_path);
+
+                if (event->mask & IN_ISDIR) {
+                    if (strcmp(event->name, ".git") != 0) {
+                        if (add_watch_recursive(fd, &watches,
+                                                full_path) == -1)
+                            perror("add_watch_recursive");
+                    }
+                } else {
+                    check_similar_files(root, full_path, event->name);
+                }
+            }
+
+            if (event->mask & IN_MOVED_TO) {
+                printf("[이동/이름 변경 후] %s\n", full_path);
+
+                if (event->mask & IN_ISDIR) {
+                    if (strcmp(event->name, ".git") != 0) {
+                        if (add_watch_recursive(fd, &watches,
+                                                full_path) == -1)
+                            perror("add_watch_recursive");
+                    }
+                } else {
+                    check_similar_files(root, full_path, event->name);
+                }
+            }
+
+            if (event->mask & IN_DELETE)
+                printf("[삭제] %s\n", full_path);
+
+            if (event->mask & IN_MODIFY)
+                printf("[수정] %s\n", full_path);
+
+            if (event->mask & IN_MOVED_FROM)
+                printf("[이동/이름 변경 전] %s\n", full_path);
+
+            fflush(stdout);
+            free(full_path);
         }
     }
 
-    inotify_rm_watch(fd, wd);
+    free_watch_list(&watches);
     close(fd);
+    free(root);
 
-    return -1;
+    return result;
 }
