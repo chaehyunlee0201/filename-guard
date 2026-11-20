@@ -63,3 +63,8 @@ test-integration: build/filename_guard
 >python3 tests/test_integration.py
 
 test: test-integration
+
+all: build/watcher_demo
+
+build/watcher_demo: build/watcher.o build/watcher_demo.o build/scan.o build/search.o build/similarity.o
+>$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
