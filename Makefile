@@ -46,3 +46,8 @@ all: build/compare_demo
 
 build/compare_demo: build/compare.o build/compare_demo.o
 >$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+all: build/relations_demo
+
+build/relations_demo: build/relations.o build/relations_demo.o
+>$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
