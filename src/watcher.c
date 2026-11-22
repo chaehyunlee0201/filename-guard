@@ -4,7 +4,8 @@
 #include "watcher.h"
 #include "scan.h"
 #include "search.h"
-
+#include <poll.h>
+#include <time.h>
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
@@ -14,8 +15,21 @@
 #include <sys/inotify.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
+#include <stdint.h>
 #define EVENT_BUF_SIZE 65536
+#define MOVE_TIMEOUT_MS 500
+
+typedef struct {
+    uint32_t cookie;
+    char *old_path;
+    struct timespec timestamp;
+} PendingMove;
+
+typedef struct {
+    PendingMove *items;
+    size_t count;
+    size_t capacity;
+} PendingMoveList;
 
 #define WATCH_MASK (IN_CREATE | IN_DELETE | IN_MODIFY | \
                     IN_MOVED_FROM | IN_MOVED_TO | \
@@ -89,6 +103,143 @@ static void free_watch_list(WatchList *list)
     *list = (WatchList){0};
 }
 
+static int is_same_or_child_path(const char *path,
+                                 const char *parent)
+{
+    size_t len = strlen(parent);
+
+    return strcmp(path, parent) == 0 ||
+           (strncmp(path, parent, len) == 0 &&
+            path[len] == '/');
+}
+
+static void remove_watch_subtree(int fd,
+                                 WatchList *list,
+                                 const char *path)
+{
+    for (size_t i = 0; i < list->count;) {
+        if (is_same_or_child_path(list->items[i].path, path)) {
+            int wd = list->items[i].wd;
+
+            printf("[폴더 감시 해제] %s\n",
+                   list->items[i].path);
+
+            inotify_rm_watch(fd, wd);
+            remove_watch_entry(list, wd);
+        } else {
+            i++;
+        }
+    }
+}
+//폴더 이동 이벤트가 발생한 뒤 몇 밀리초가 지났는지 계산
+static long elapsed_ms(const struct timespec *start)
+{
+    struct timespec now;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) == -1)
+        return -1;
+
+    return (now.tv_sec - start->tv_sec) * 1000L +
+           (now.tv_nsec - start->tv_nsec) / 1000000L;
+}
+
+static int add_pending_move(PendingMoveList *list,
+                            uint32_t cookie,
+                            const char *path)
+{
+    struct timespec now;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) == -1)
+        return -1;
+
+    if (list->count == list->capacity) {
+        size_t new_capacity =
+            list->capacity == 0 ? 8 : list->capacity * 2;
+
+        if (new_capacity < list->capacity ||
+            new_capacity > SIZE_MAX / sizeof(PendingMove)) {
+            errno = ENOMEM;
+            return -1;
+        }
+
+        PendingMove *new_items =
+            realloc(list->items,
+                    new_capacity * sizeof(PendingMove));
+
+        if (new_items == NULL)
+            return -1;
+
+        list->items = new_items;
+        list->capacity = new_capacity;
+    }
+
+    char *copy = strdup(path);
+
+    if (copy == NULL)
+        return -1;
+
+    list->items[list->count] = (PendingMove){
+        .cookie = cookie,
+        .old_path = copy,
+        .timestamp = now
+    };
+
+    list->count++;
+    return 0;
+}
+
+static void remove_pending_move(PendingMoveList *list,
+                                size_t index)
+{
+    free(list->items[index].old_path);
+
+    for (size_t i = index + 1; i < list->count; i++)
+        list->items[i - 1] = list->items[i];
+
+    list->count--;
+}
+
+static int find_pending_move(const PendingMoveList *list,
+                             uint32_t cookie)
+{
+    if (cookie == 0)
+        return -1;
+
+    for (size_t i = 0; i < list->count; i++) {
+        if (list->items[i].cookie == cookie)
+            return (int)i;
+    }
+
+    return -1;
+}
+static void free_pending_moves(PendingMoveList *list)
+{
+    for (size_t i = 0; i < list->count; i++)
+        free(list->items[i].old_path);
+
+    free(list->items);
+    *list = (PendingMoveList){0};
+}
+static void expire_pending_moves(int fd,
+                                 WatchList *watches,
+                                 PendingMoveList *pending)
+{
+    for (size_t i = 0; i < pending->count;) {
+        long age = elapsed_ms(&pending->items[i].timestamp);
+
+        if (age >= MOVE_TIMEOUT_MS) {
+            printf("[외부 이동 감지] %s\n",
+                   pending->items[i].old_path);
+
+            remove_watch_subtree(
+                fd, watches, pending->items[i].old_path);
+
+            remove_pending_move(pending, i);
+        } else {
+            i++;
+        }
+    }
+}
 /* 디렉터리 하나를 감시 대상으로 등록 */
 static int add_single_watch(int fd, WatchList *list, const char *path)
 {
@@ -270,10 +421,47 @@ int watch_directory(const char *path)
     char buffer[EVENT_BUF_SIZE]
         __attribute__((aligned(__alignof__(struct inotify_event))));
 
-    int result = 0;
+int result = 0;
+PendingMoveList pending = {0};
 
-    while (1) {
-        ssize_t length = read(fd, buffer, sizeof(buffer));
+while (1) {
+    struct pollfd pfd = {
+        .fd = fd,
+        .events = POLLIN
+    };
+
+    int timeout = -1;
+
+    if (pending.count > 0) {
+        timeout = MOVE_TIMEOUT_MS;
+
+        for (size_t i = 0; i < pending.count; i++) {
+            long age = elapsed_ms(&pending.items[i].timestamp);
+
+            if (age >= 0 && age < timeout)
+                timeout = (int)(MOVE_TIMEOUT_MS - age);
+            else if (age >= MOVE_TIMEOUT_MS)
+                timeout = 0;
+        }
+    }
+
+    int ready = poll(&pfd, 1, timeout);
+
+    if (ready == -1) {
+        if (errno == EINTR)
+            continue;
+
+        perror("poll");
+        result = -1;
+        break;
+    }
+
+    if (ready == 0) {
+    expire_pending_moves(fd, &watches, &pending);
+    continue;
+}
+
+    ssize_t length = read(fd, buffer, sizeof(buffer));
 
         if (length == -1) {
             if (errno == EINTR)
@@ -335,6 +523,12 @@ int watch_directory(const char *path)
 
             if (event->mask & IN_MOVED_TO) {
                 printf("[이동/이름 변경 후] %s\n", full_path);
+                if (event->mask & IN_ISDIR) {
+                    int index = find_pending_move(&pending, event->cookie);
+
+                    if (index >= 0)
+                        remove_pending_move(&pending, (size_t)index);
+                }
 
                 if (event->mask & IN_ISDIR) {
                     if (strcmp(event->name, ".git") != 0) {
@@ -353,14 +547,24 @@ int watch_directory(const char *path)
             if (event->mask & IN_MODIFY)
                 printf("[수정] %s\n", full_path);
 
-            if (event->mask & IN_MOVED_FROM)
-                printf("[이동/이름 변경 전] %s\n", full_path);
+            if (event->mask & IN_MOVED_FROM) {
+            printf("[이동/이름 변경 전] %s\n", full_path);
 
+            if (event->mask & IN_ISDIR) {
+                if (add_pending_move(&pending,
+                                    event->cookie,
+                                    full_path) == -1) {
+                    perror("add_pending_move");
+                }
+            }
+        }
             fflush(stdout);
             free(full_path);
         }
-    }
 
+        expire_pending_moves(fd, &watches, &pending);
+    }
+    free_pending_moves(&pending);
     free_watch_list(&watches);
     close(fd);
     free(root);
