@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 
 #include "precheck_ui.h"
+#include "watcher.h"
 #include "file_ops.h"
 #include "relations.h"
 
@@ -142,7 +143,7 @@ finish:
     }
 }
 
-int main(int argc, char *argv[])
+static int creation_main(int argc, char *argv[])
 {
     if (argc != 4) {
         fprintf(stderr,
@@ -215,4 +216,168 @@ finish:
     precheck_request_free(&request);
     free(root);
     return exit_status;
+}
+
+
+/* 반환값: 입력 성공 1, 입력 종료 0, 오류 -1 */
+static int menu_input(const char *prompt, char **value)
+{
+    *value = NULL;
+
+    for (;;) {
+        char *line = NULL;
+        size_t capacity = 0;
+
+        fputs(prompt, stdout);
+        fflush(stdout);
+
+        errno = 0;
+        ssize_t length = getline(&line, &capacity, stdin);
+
+        if (length < 0) {
+            int saved_errno = errno;
+            int ended = feof(stdin);
+            free(line);
+
+            if (ended)
+                return 0;
+
+            errno = saved_errno ? saved_errno : EIO;
+            return -1;
+        }
+
+        if (memchr(line, '\0', (size_t)length) != NULL) {
+            free(line);
+            puts("잘못된 입력입니다. 다시 입력하세요.");
+            continue;
+        }
+
+        if (length > 0 && line[length - 1] == '\n')
+            line[--length] = '\0';
+        if (length > 0 && line[length - 1] == '\r')
+            line[--length] = '\0';
+
+        if (length == 0) {
+            free(line);
+            puts("값을 입력하세요.");
+            continue;
+        }
+
+        *value = line;
+        return 1;
+    }
+}
+
+static int menu_create(char *program)
+{
+    char *root = NULL;
+    char *directory = NULL;
+    char *name = NULL;
+    int status;
+
+    status = menu_input("프로젝트 폴더: ", &root);
+    if (status != 1)
+        goto finish;
+
+    status = menu_input("생성할 기존 폴더: ", &directory);
+    if (status != 1)
+        goto finish;
+
+    status = menu_input("새 파일 이름: ", &name);
+    if (status != 1)
+        goto finish;
+
+    char *arguments[] = {program, root, directory, name, NULL};
+    int result = creation_main(4, arguments);
+
+    if (result != EXIT_SUCCESS)
+        puts("작업 결과를 확인하세요. 메인 메뉴로 돌아갑니다.");
+
+    status = 1;
+
+finish:
+    {
+        int saved_errno = errno;
+        free(root);
+        free(directory);
+        free(name);
+        errno = saved_errno;
+        return status;
+    }
+}
+
+static int main_menu(char *program)
+{
+    for (;;) {
+        puts("\n=== Filename Guard ===");
+        puts("1. 생성 전 검사 / 파일 생성·복사");
+        puts("2. 실시간 폴더 감시");
+        puts("0. 프로그램 종료");
+
+        char *choice = NULL;
+        int status = menu_input("선택: ", &choice);
+
+        if (status == -1) {
+            perror("메뉴 입력 실패");
+            return EXIT_FAILURE;
+        }
+
+        if (status == 0) {
+            puts("\n프로그램을 종료합니다.");
+            return EXIT_SUCCESS;
+        }
+
+        if (strcmp(choice, "0") == 0) {
+            free(choice);
+            puts("프로그램을 종료합니다.");
+            return EXIT_SUCCESS;
+        }
+
+        if (strcmp(choice, "1") == 0) {
+            status = menu_create(program);
+        } else if (strcmp(choice, "2") == 0) {
+            char *path = NULL;
+            status = menu_input("감시할 폴더: ", &path);
+
+            if (status == 1) {
+                int result = watch_directory(path);
+
+                if (result != 0)
+                    fprintf(stderr,
+                            "감시가 오류로 종료됐습니다. 반환값: %d\n",
+                            result);
+            }
+
+            free(path);
+        } else {
+            puts("메뉴에 표시된 번호를 입력하세요.");
+            status = 1;
+        }
+
+        free(choice);
+
+        if (status == -1) {
+            perror("입력 실패");
+            return EXIT_FAILURE;
+        }
+
+        if (status == 0 || feof(stdin)) {
+            puts("\n프로그램을 종료합니다.");
+            return EXIT_SUCCESS;
+        }
+    }
+}
+
+int main(int argc, char *argv[])
+{
+    /* 메뉴와 poll 기반 감시가 같은 표준 입력을 사용한다. */
+    if (setvbuf(stdin, NULL, _IONBF, 0) != 0) {
+        fputs("표준 입력 설정 실패\n", stderr);
+        return EXIT_FAILURE;
+    }
+
+    if (argc == 1)
+        return main_menu(argv[0]);
+
+    return creation_main(argc, argv);
 }
