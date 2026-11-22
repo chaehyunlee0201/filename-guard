@@ -2,6 +2,8 @@
 
 #include "precheck_ui.h"
 #include "watcher.h"
+#include "search.h"
+#include "compare.h"
 #include "file_ops.h"
 #include "relations.h"
 
@@ -306,12 +308,174 @@ finish:
     }
 }
 
+
+static void search_action(const char *root, const char *name)
+{
+    FileList files;
+    CandidateList candidates = {0};
+    file_list_init(&files);
+
+    if (scan_directory(root, &files) == -1) {
+        perror("폴더 탐색 실패");
+        goto finish;
+    }
+
+    if (find_candidates(&files, name, &candidates) == -1) {
+        perror("후보 검색 실패");
+        goto finish;
+    }
+
+    printf("\n검색 이름: %s\n검색 대상: %zu개\n\n",
+           name, files.count);
+
+    for (size_t i = 0; i < candidates.count; i++) {
+        const Candidate *candidate = &candidates.items[i];
+        const FileEntry *file = &files.items[candidate->file_index];
+
+        printf("%zu. [%s] %s\n", i + 1,
+               similarity_label(candidate->type), file->path);
+    }
+
+    if (candidates.count == 0)
+        puts("유사한 이름의 파일이 없습니다.");
+
+    printf("\n유사 후보: %zu개\n", candidates.count);
+
+    if (files.skipped_dirs || files.skipped_entries) {
+        fprintf(stderr,
+                "일부 항목을 확인하지 못했습니다."
+                " 폴더 %zu개, 항목 %zu개\n",
+                files.skipped_dirs, files.skipped_entries);
+    }
+
+finish:
+    candidate_list_free(&candidates);
+    file_list_free(&files);
+}
+
+static void compare_action(const char *left, const char *right)
+{
+    CompareResult result;
+
+    if (compare_files(left, right, stdout, &result) == -1) {
+        perror("내용 비교 실패");
+        return;
+    }
+
+    printf("\n비교 결과: %s\n",
+           result.identical ? "동일한 내용" : "다른 내용");
+    printf("왼쪽 파일: %zu줄\n", result.left_lines);
+    printf("오른쪽 파일: %zu줄\n", result.right_lines);
+    printf("차이가 있는 줄: %zu개\n", result.different_lines);
+}
+
+static void relations_action(const char *project, const char *file)
+{
+    char *root = realpath(project, NULL);
+    char *storage = NULL;
+    char *query = NULL;
+    RelationList list;
+    relation_list_init(&list);
+
+    if (root == NULL) {
+        perror("프로젝트 경로 확인 실패");
+        goto finish;
+    }
+
+    struct stat info;
+    if (stat(root, &info) == -1) {
+        perror("프로젝트 정보 확인 실패");
+        goto finish;
+    }
+
+    if (!S_ISDIR(info.st_mode)) {
+        fputs("프로젝트 경로는 폴더여야 합니다.\n", stderr);
+        goto finish;
+    }
+
+    const char suffix[] = "/.filename_guard/relations.db";
+    size_t length = strlen(root);
+
+    if (length > SIZE_MAX - sizeof(suffix)) {
+        fputs("프로젝트 경로가 너무 깁니다.\n", stderr);
+        goto finish;
+    }
+
+    storage = malloc(length + sizeof(suffix));
+    if (storage == NULL) {
+        perror("기록 경로 할당 실패");
+        goto finish;
+    }
+
+    memcpy(storage, root, length);
+    memcpy(storage + length, suffix, sizeof(suffix));
+
+    if (relations_load(storage, &list) == -1) {
+        perror("관계 불러오기 실패");
+        goto finish;
+    }
+
+    if (list.count == 0) {
+        puts("저장된 파일 관계가 없습니다.");
+        goto finish;
+    }
+
+    query = realpath(file, NULL);
+
+    if (query == NULL &&
+        (errno == ENOENT || errno == ENOTDIR) &&
+        file[0] == '/') {
+        query = strdup(file);
+    }
+
+    if (query == NULL) {
+        perror("조회 경로 확인 실패");
+        puts("삭제된 파일은 기록 당시의 절대 경로를 입력하세요.");
+        goto finish;
+    }
+
+    if (relations_show(&list, query, stdout) == -1)
+        perror("관계 조회 실패");
+
+finish:
+    relation_list_free(&list);
+    free(query);
+    free(storage);
+    free(root);
+}
+
+/* 두 값을 입력받고 해당 기능을 실행한다. */
+static int menu_pair(const char *first_prompt,
+                     const char *second_prompt,
+                     void (*action)(const char *, const char *))
+{
+    char *first = NULL;
+    char *second = NULL;
+
+    int status = menu_input(first_prompt, &first);
+
+    if (status == 1)
+        status = menu_input(second_prompt, &second);
+
+    if (status == 1)
+        action(first, second);
+
+    int saved_errno = errno;
+    free(first);
+    free(second);
+    errno = saved_errno;
+    return status;
+}
+
 static int main_menu(char *program)
 {
     for (;;) {
         puts("\n=== Filename Guard ===");
-        puts("1. 생성 전 검사 / 파일 생성·복사");
-        puts("2. 실시간 폴더 감시");
+        puts("1. 유사 파일 검색");
+        puts("2. 생성 전 검사 / 파일 생성·복사");
+        puts("3. 파일 내용 비교");
+        puts("4. 파일 관계 조회");
+        puts("5. 실시간 폴더 감시");
         puts("0. 프로그램 종료");
 
         char *choice = NULL;
@@ -334,8 +498,20 @@ static int main_menu(char *program)
         }
 
         if (strcmp(choice, "1") == 0) {
-            status = menu_create(program);
+            status = menu_pair("검색할 프로젝트 폴더: ",
+                               "검색할 파일 이름: ",
+                               search_action);
         } else if (strcmp(choice, "2") == 0) {
+            status = menu_create(program);
+        } else if (strcmp(choice, "3") == 0) {
+            status = menu_pair("왼쪽 파일 경로: ",
+                               "오른쪽 파일 경로: ",
+                               compare_action);
+        } else if (strcmp(choice, "4") == 0) {
+            status = menu_pair("관계가 저장된 프로젝트 폴더: ",
+                               "조회할 파일 경로: ",
+                               relations_action);
+        } else if (strcmp(choice, "5") == 0) {
             char *path = NULL;
             status = menu_input("감시할 폴더: ", &path);
 
