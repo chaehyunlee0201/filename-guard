@@ -415,7 +415,7 @@ int watch_directory(const char *path)
 
     printf("\n감시 시작: %s\n", root);
     printf("등록된 폴더: %zu개\n", watches.count);
-    printf("종료하려면 Ctrl+C를 누르세요.\n\n");
+   printf("감시를 종료하고 메뉴로 돌아가려면 q를 입력하고 Enter를 누르세요.\n\n");
     fflush(stdout);
 
     char buffer[EVENT_BUF_SIZE]
@@ -425,9 +425,15 @@ int result = 0;
 PendingMoveList pending = {0};
 
 while (1) {
-    struct pollfd pfd = {
-        .fd = fd,
-        .events = POLLIN
+    struct pollfd pfds[2] = {
+        {
+            .fd = fd,
+            .events = POLLIN
+        },
+        {
+            .fd = STDIN_FILENO,
+            .events = POLLIN
+        }
     };
 
     int timeout = -1;
@@ -445,7 +451,7 @@ while (1) {
         }
     }
 
-    int ready = poll(&pfd, 1, timeout);
+    int ready = poll(pfds, 2, timeout);
 
     if (ready == -1) {
         if (errno == EINTR)
@@ -457,6 +463,35 @@ while (1) {
     }
 
     if (ready == 0) {
+    expire_pending_moves(fd, &watches, &pending);
+    continue;
+}
+
+if (pfds[1].revents & POLLIN) {
+    char input[128];
+
+    if (fgets(input, sizeof(input), stdin) == NULL) {
+        printf("\n입력이 종료되어 감시를 중단합니다.\n");
+        break;
+    }
+
+    if (input[0] == 'q' &&
+        (input[1] == '\n' || input[1] == '\0')) {
+        printf("\n감시를 종료하고 메뉴로 돌아갑니다.\n");
+        break;
+    }
+
+    printf("종료하려면 q를 입력하고 Enter를 누르세요.\n");
+    fflush(stdout);
+}
+
+if (pfds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+    fprintf(stderr, "표준 입력을 사용할 수 없습니다.\n");
+    result = -1;
+    break;
+}
+
+if (!(pfds[0].revents & POLLIN)) {
     expire_pending_moves(fd, &watches, &pending);
     continue;
 }
