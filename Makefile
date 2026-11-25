@@ -54,7 +54,7 @@ build/relations_demo: build/relations.o build/relations_demo.o
 
 all: build/filename_guard
 
-build/filename_guard: build/scan.o build/similarity.o build/search.o build/precheck.o build/precheck_ui.o build/file_ops.o build/compare.o build/relations.o build/filename_guard.o build/watcher.o build/confusion_map.o
+build/filename_guard: build/scan.o build/similarity.o build/search.o build/precheck.o build/precheck_ui.o build/file_ops.o build/compare.o build/relations.o build/filename_guard.o build/watcher.o build/confusion_map.o build/file_quiz.o
 >$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 .PHONY: test-integration
@@ -79,3 +79,15 @@ test-confusion-map: build/confusion_map_demo build/filename_guard
 >python3 tests/test_confusion_map.py
 
 test: test-confusion-map
+
+all: build/file_quiz_demo
+
+build/file_quiz_demo: build/scan.o build/file_quiz.o build/file_quiz_demo.o
+>$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+.PHONY: test-file-quiz
+
+test-file-quiz: build/file_quiz_demo build/filename_guard
+>python3 tests/test_file_quiz.py
+
+test: test-file-quiz
