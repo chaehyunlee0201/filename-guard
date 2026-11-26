@@ -102,3 +102,10 @@ test-visualization: build/filename_guard
 >python3 tests/test_visualization.py
 
 test: test-visualization
+
+.PHONY: test-final-flow
+
+test-final-flow: build/filename_guard
+>python3 tests/test_final_flow.py
+
+test: test-final-flow
