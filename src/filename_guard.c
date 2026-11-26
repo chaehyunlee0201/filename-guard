@@ -8,6 +8,7 @@
 #include "compare.h"
 #include "file_ops.h"
 #include "relations.h"
+#include "visualization.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -469,6 +470,63 @@ static int menu_pair(const char *first_prompt,
     return status;
 }
 
+/* 프로젝트 폴더 구조와 저장된 파일 관계를 출력 */
+static void visualization_action(const char *project)
+{
+    char *root = realpath(project, NULL);
+
+    if (root == NULL) {
+        perror("프로젝트 경로 확인 실패");
+        return;
+    }
+
+    struct stat info;
+    if (stat(root, &info) == -1 || !S_ISDIR(info.st_mode)) {
+        fputs("프로젝트 경로는 기존 폴더여야 합니다.\n", stderr);
+        free(root);
+        return;
+    }
+
+    puts("\n=== 프로젝트 폴더 구조 ===");
+
+    if (visualization_print_tree(root, stdout) == -1)
+        perror("폴더 트리 출력 실패");
+
+    /* 기존 관계 조회 기능과 동일한 저장 경로 사용 */
+    const char suffix[] = "/.filename_guard/relations.db";
+    size_t length = strlen(root);
+
+    if (length > SIZE_MAX - sizeof(suffix)) {
+        fputs("프로젝트 경로가 너무 깁니다.\n", stderr);
+        free(root);
+        return;
+    }
+
+    char *storage = malloc(length + sizeof(suffix));
+
+    if (storage == NULL) {
+        perror("관계 저장 경로 할당 실패");
+        free(root);
+        return;
+    }
+
+    memcpy(storage, root, length);
+    memcpy(storage + length, suffix, sizeof(suffix));
+
+    RelationList list;
+    relation_list_init(&list);
+
+    if (relations_load(storage, &list) == -1) {
+        perror("관계 불러오기 실패");
+    } else if (visualization_print_relations(&list, stdout) == -1) {
+        perror("관계도 출력 실패");
+    }
+
+    relation_list_free(&list);
+    free(storage);
+    free(root);
+}
+
 static int main_menu(char *program)
 {
     for (;;) {
@@ -480,6 +538,7 @@ static int main_menu(char *program)
         puts("5. 실시간 폴더 감시");
         puts("6. 파일 혼동 지도");
         puts("7. 파일 스무고개");
+        puts("8. 파일 구조 및 관계도 시각화");
         puts("0. 프로그램 종료");
 
         char *choice = NULL;
@@ -547,10 +606,18 @@ static int main_menu(char *program)
                             "감시가 오류로 종료됐습니다. 반환값: %d\n",
                             result);
             }
+            free(path);
+        } else if (strcmp(choice, "8") == 0) {
+            char *path = NULL;
+            status = menu_input("시각화할 프로젝트 폴더: ", &path);
+
+            if (status == 1)
+                visualization_action(path);
 
             free(path);
         } else {
             puts("메뉴에 표시된 번호를 입력하세요.");
+
             status = 1;
         }
 
