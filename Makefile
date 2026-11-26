@@ -95,3 +95,10 @@ test-file-quiz: build/file_quiz_demo build/filename_guard
 >python3 tests/test_file_quiz.py
 
 test: test-file-quiz
+
+.PHONY: test-visualization
+
+test-visualization: build/filename_guard
+>python3 tests/test_visualization.py
+
+test: test-visualization

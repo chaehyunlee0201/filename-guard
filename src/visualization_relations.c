@@ -1,3 +1,4 @@
+#define _XOPEN_SOURCE 700
 
 #include "visualization.h"
 
@@ -5,61 +6,85 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
-/* 특정 파일의 후속 파일을 재귀적으로 출력 */
-static int print_children(const RelationList *list,
-                          const char *parent,
-                          const char *prefix,
-                          const char **visited,
-                          size_t depth,
+#define RELATION_DEPTH_LIMIT 128
+
+static int print_file(const char *path, FILE *output)
+{
+    struct stat info;
+    const char *label = "";
+
+    if (lstat(path, &info) == -1) {
+        label = errno == ENOENT || errno == ENOTDIR ?
+                " [삭제됨]" : " [상태 확인 실패]";
+    } else if (!S_ISREG(info.st_mode)) {
+        label = " [일반 파일 아님]";
+    }
+
+    return fprintf(output, "%s%s\n", path, label) < 0 ? -1 : 0;
+}
+
+/* printed는 출력한 연결, ancestors는 현재 탐색 경로를 기록한다. */
+static int print_children(const RelationList *list, const char *parent,
+                          const char *prefix, const char **ancestors,
+                          size_t depth, unsigned char *printed,
                           FILE *output)
 {
     for (size_t i = 0; i < depth; i++) {
-        if (strcmp(visited[i], parent) == 0) {
-            return fprintf(output, "%s[순환 관계]\n", prefix) < 0
-                   ? -1 : 0;
+        if (strcmp(ancestors[i], parent) == 0)
+            return fprintf(output, "%s[순환 관계]\n", prefix) < 0 ? -1 : 0;
+    }
+
+    if (depth == RELATION_DEPTH_LIMIT) {
+        fprintf(output, "%s[관계 깊이 제한: %d]\n",
+                prefix, RELATION_DEPTH_LIMIT);
+        errno = EOVERFLOW;
+        return -1;
+    }
+
+    ancestors[depth] = parent;
+    size_t total = 0;
+    size_t remaining = 0;
+
+    for (size_t i = 0; i < list->count; i++) {
+        if (strcmp(list->items[i].source, parent) == 0) {
+            total++;
+            if (!printed[i])
+                remaining++;
         }
     }
 
-    visited[depth] = parent;
-
-    size_t child_count = 0;
-    for (size_t i = 0; i < list->count; i++) {
-        if (strcmp(list->items[i].source, parent) == 0)
-            child_count++;
-    }
-
-    size_t printed = 0;
+    if (total > 0 && remaining == 0)
+        return fprintf(output, "%s[후속 관계는 앞서 표시]\n", prefix) < 0
+               ? -1 : 0;
 
     for (size_t i = 0; i < list->count; i++) {
-        if (strcmp(list->items[i].source, parent) != 0)
+        if (printed[i] || strcmp(list->items[i].source, parent) != 0)
             continue;
 
-        printed++;
-        int last = (printed == child_count);
-        const char *child = list->items[i].target;
-
-        if (fprintf(output, "%s%s%s\n",
-                    prefix,
-                    last ? "└── " : "├── ",
-                    child) < 0)
+        int last = --remaining == 0;
+        const char *branch = last ? "    " : "│   ";
+        size_t length = strlen(prefix) + strlen(branch) + 1;
+        char *next_prefix = malloc(length);
+        if (next_prefix == NULL)
             return -1;
 
-        
-	const char *branch = last ? "    " : "│   ";
-	size_t length = strlen(prefix) + strlen(branch) + 1;
+        snprintf(next_prefix, length, "%s%s", prefix, branch);
+        printed[i] = 1;
 
-	char *next_prefix = malloc(length);
-	if (next_prefix == NULL)
-	    return -1;
+        int status = -1;
+        if (fprintf(output, "%s%s", prefix, last ? "└── " : "├── ") >= 0 &&
+            print_file(list->items[i].target, output) == 0) {
+            status = print_children(list, list->items[i].target,
+                                    next_prefix, ancestors, depth + 1,
+                                    printed, output);
+        }
 
-	snprintf(next_prefix, length, "%s%s", prefix, branch);
-
-        int result = print_children(list, child, next_prefix,
-                                    visited, depth + 1, output);
+        int saved_errno = errno;
         free(next_prefix);
-
-        if (result == -1)
+        errno = saved_errno;
+        if (status == -1)
             return -1;
     }
 
@@ -68,28 +93,38 @@ static int print_children(const RelationList *list,
 
 int visualization_print_relations(const RelationList *list, FILE *output)
 {
-    if (list == NULL || output == NULL ||
-        list->count > list->capacity ||
+    if (list == NULL || output == NULL || list->count > list->capacity ||
         (list->count > 0 && list->items == NULL)) {
         errno = EINVAL;
         return -1;
+    }
+
+    for (size_t i = 0; i < list->count; i++) {
+        if (list->items[i].source == NULL || list->items[i].target == NULL ||
+            list->items[i].source[0] == '\0' || list->items[i].target[0] == '\0') {
+            errno = EINVAL;
+            return -1;
+        }
     }
 
     if (fprintf(output, "\n=== 파일 관계도 ===\n") < 0)
         return -1;
 
     if (list->count == 0)
-        return fprintf(output, "저장된 파일 관계가 없습니다.\n") < 0
-               ? -1 : 0;
+        return fprintf(output, "저장된 파일 관계가 없습니다.\n") < 0 ? -1 : 0;
 
-    const char **visited = calloc(list->count + 1, sizeof(*visited));
-    if (visited == NULL)
+    unsigned char *printed = calloc(list->count, sizeof(*printed));
+    if (printed == NULL)
         return -1;
 
-    int result = 0;
-    size_t roots = 0;
+    const char *ancestors[RELATION_DEPTH_LIMIT];
+    int status = 0;
 
+    /* 원본에 해당하는 시작 파일부터 출력한다. */
     for (size_t i = 0; i < list->count; i++) {
+        if (printed[i])
+            continue;
+
         const char *source = list->items[i].source;
         int is_root = 1;
 
@@ -103,34 +138,32 @@ int visualization_print_relations(const RelationList *list, FILE *output)
         if (!is_root)
             continue;
 
-        /* 동일한 시작 파일을 중복 출력하지 않음 */
-        int already_printed = 0;
-        for (size_t j = 0; j < i; j++) {
-            if (strcmp(list->items[j].source, source) == 0) {
-                already_printed = 1;
-                break;
-            }
+        if (fputc('\n', output) == EOF || print_file(source, output) == -1 ||
+            print_children(list, source, "", ancestors, 0, printed, output) == -1) {
+            status = -1;
+            goto finish;
         }
+    }
 
-        if (already_printed)
+    /* 시작 파일이 없는 순환 연결도 빠짐없이 출력한다. */
+    for (size_t i = 0; i < list->count; i++) {
+        if (printed[i])
             continue;
 
-        roots++;
-
-        if (fprintf(output, "\n%s\n", source) < 0 ||
-            print_children(list, source, "", visited, 0,
-                           output) == -1) {
-            result = -1;
-            break;
+        if (fprintf(output, "\n[시작 파일이 없는 연결]\n") < 0 ||
+            print_file(list->items[i].source, output) == -1 ||
+            print_children(list, list->items[i].source, "", ancestors, 0,
+                           printed, output) == -1) {
+            status = -1;
+            goto finish;
         }
     }
 
-    if (result == 0 && roots == 0) {
-        if (fprintf(output,
-                    "시작 파일이 없는 순환 관계가 존재합니다.\n") < 0)
-            result = -1;
+finish:
+    {
+        int saved_errno = errno;
+        free(printed);
+        errno = saved_errno;
+        return status;
     }
-
-    free(visited);
-    return result;
 }

@@ -81,7 +81,8 @@ static int print_directory(const char *path,
         }
 
         if (is_directory) {
-            size_t prefix_length = strlen(prefix) + 5;
+            const char *branch = is_last ? "    " : "│   ";
+            size_t prefix_length = strlen(prefix) + strlen(branch) + 1;
             char *next_prefix = malloc(prefix_length);
             if (next_prefix == NULL) {
                 free(full_path);
@@ -89,7 +90,7 @@ static int print_directory(const char *path,
             }
 
             snprintf(next_prefix, prefix_length, "%s%s",
-                     prefix, is_last ? "    " : "│   ");
+                     prefix, branch);
 
             if (print_directory(full_path, next_prefix,
                                 output) == -1) {
