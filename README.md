@@ -1,5 +1,4 @@
 <img width="2172" height="724" alt="파일명 가드 프로젝트 배너" src="https://github.com/user-attachments/assets/274a392c-95f2-41e6-87c7-cc52be5631dc" />
-<img width="2172" height="724" alt="파일명 가드 프로젝트 배너" src="https://github.com/user-attachments/assets/274a392c-95f2-41e6-87c7-cc52be5631dc" />
 
 # Filename Guard
 
