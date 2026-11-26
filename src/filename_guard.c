@@ -2,6 +2,8 @@
 
 #include "precheck_ui.h"
 #include "watcher.h"
+#include "confusion_map.h"
+#include "file_quiz.h"
 #include "search.h"
 #include "compare.h"
 #include "file_ops.h"
@@ -534,7 +536,9 @@ static int main_menu(char *program)
         puts("3. 파일 내용 비교");
         puts("4. 파일 관계 조회");
         puts("5. 실시간 폴더 감시");
-        puts("6. 파일 구조 및 관계도 시각화");
+        puts("6. 파일 혼동 지도");
+        puts("7. 파일 스무고개");
+        puts("8. 파일 구조 및 관계도 시각화");
         puts("0. 프로그램 종료");
 
         char *choice = NULL;
@@ -570,6 +574,26 @@ static int main_menu(char *program)
             status = menu_pair("관계가 저장된 프로젝트 폴더: ",
                                "조회할 파일 경로: ",
                                relations_action);
+        } else if (strcmp(choice, "7") == 0) {
+            char *root = NULL;
+            status = menu_input("파일을 찾을 프로젝트 폴더: ", &root);
+
+            if (status == 1) {
+                if (run_file_quiz(root) == -1)
+                    perror("파일 스무고개 실패");
+            }
+
+            free(root);
+        } else if (strcmp(choice, "6") == 0) {
+            char *root = NULL;
+            status = menu_input("분석할 프로젝트 폴더: ", &root);
+
+            if (status == 1) {
+                if (run_confusion_map_menu(root, stdout) == -1)
+                    perror("혼동 지도 분석 실패 또는 미완료");
+            }
+
+            free(root);
         } else if (strcmp(choice, "5") == 0) {
             char *path = NULL;
             status = menu_input("감시할 폴더: ", &path);
@@ -583,7 +607,7 @@ static int main_menu(char *program)
                             result);
             }
             free(path);
-        } else if (strcmp(choice, "6") == 0) {
+        } else if (strcmp(choice, "8") == 0) {
             char *path = NULL;
             status = menu_input("시각화할 프로젝트 폴더: ", &path);
 
