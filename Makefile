@@ -54,8 +54,10 @@ build/relations_demo: build/relations.o build/relations_demo.o
 
 all: build/filename_guard
 
-build/filename_guard: build/scan.o build/similarity.o build/search.o build/precheck.o build/precheck_ui.o build/file_ops.o build/compare.o build/relations.o build/filename_guard.o build/watcher.o
+
+build/filename_guard: build/scan.o build/similarity.o build/search.o build/precheck.o build/precheck_ui.o build/file_ops.o build/compare.o build/relations.o build/filename_guard.o build/watcher.o build/visualization.o build/visualization_relations.o
 >$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
 
 .PHONY: test-integration
 
