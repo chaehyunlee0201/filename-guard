@@ -341,7 +341,7 @@ cloc --include-lang=C --not-match-f='_demo[.]c$' src
 - [x] 자동 검사 74개 통과
 - [x] 메모리 검사 적용 전체 흐름 검사 5개 통과
 - [x] 코드 규모·사용 기술 정리
-- [ ] 발표 자료와 시연 준비
+- [x] 발표 자료와 시연 준비
 
 ## 팀 정보
 
@@ -349,3 +349,4 @@ cloc --include-lang=C --not-match-f='_demo[.]c$' src
 
 - 이채현
 - 전서영
+
